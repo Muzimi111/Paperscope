@@ -1,17 +1,36 @@
-# Paperscope
-描述：一个基于LangGraph的“懂垂直数据源、带防幻觉质检、能记住用户偏好”的自动化技术调研 Agent
+# 🔬 PaperScope —— 面向技术调研的垂直深度研究 Agent
 
-## 核心功能
-1. 需求澄清与长期记忆注入（Scoping + Memory）
-    - 自动读取 SQLite 里的用户画像（比如“5 人初创团队、偏好 Python/Rust 栈”）。
-    - 遇到宽泛问题（如“帮我调研向量数据库”）会主动暂停追问；信息明确后浓缩成一份结构化的 ResearchBrief。
-2. 垂直多源并行检索（路由 + 并发 + 缓存）
-    - 确定性路由（router.py）：论文/算法类问题走 arXiv，开源维护/Star 趋势走 GitHub，报错/用法走 官方文档/Tavily。
-    - 异步并发与缓存：主节点拆出 3–5 个子课题后，用 asyncio.gather 并发检索并写入本地 SQLite 缓存，统一打包成 Evidence 模型。
-3. Hybrid RAG 局部精排（长文降噪）
-    - 论文摘要或网页正文太长时，先切块再用 BM25 + 向量相似度 做混合重排，只把最相关的 Top-K 段落喂给写作节点，省 Token 且防“中间迷失”。
-4. Citation Guard 引用核验闭环（防幻觉核心）
-    - 报告写完后不直接输出，而是提取每条论断的引用，并发调用 LLM Judge 去比对 Evidence.snippet 原文。
-    - 发现“无依据引用（unsupported）”时触发最多 1 次局部重写；重写后仍无法证实的论断，降级标上 ⚠️ 待人工核实 并放进 open_questions。
-5. 结构化导出与流式前端
-    - 每次运行产出 report.md、evidence.json、citations.json 三个标准文件，并在 Streamlit 前端通过 graph.astream 实时展示执行进度与证据核验表。
+**PaperScope** 是一个基于 **LangGraph** 与 **Pydantic v2** 构建的垂直领域深度研究多智能体系统。针对通用大模型与普通网页搜索在技术选型、论文调研中常见的“幻觉多、来源杂、缺少开源代码活跃度验证”等痛点，系统能够自动完成**需求澄清 → 子课题拆解 → 多源并发检索（arXiv / GitHub / 官方文档） → 结构化报告与可点击证据溯源表导出**。
+
+## ✨ 在线演示与流式前端展示
+
+系统内置基于 **Streamlit** 与 `graph.astream(..., stream_mode="updates")` 实现的实时流式前端，可动态展示研究简报生成、多智能体并发检索进度，并支持一键导出排版好的 Markdown 溯源报告：
+
+[docs/assets/demo_ui.png]
+
+> **当前已实现的核心能力（v0.1）**：
+> - **Scoping 意图澄清与断点保持**：基于 LangGraph `Command` 与 `MemorySaver`，遇到宽泛需求时自动暂停追问，信息明确后浓缩为结构化 `ResearchBrief`。
+> - **多智能体并行调度（Supervisor + Subgraph）**：通过 `asyncio.gather` 并发调度多个上下文隔离的 Researcher 子图，汇总后按 URL 去重并按来源基准可信度排序。
+> - **M1 垂直检索路由与 SQLite 缓存**：确定性规则路由器（`router.py`）分流 arXiv 论文、GitHub 仓库活跃度（Star / Open Issues / 最近 Push 时间）与官方文档，结合 `sqlite3` 持久化缓存实现重复查询 0 毫秒命中。
+> - **强类型输出与报告导出**：统一 `Evidence` 与 `ResearchReport` 数据契约，支持渲染带可点击原链接的 Markdown 报告及底部证据溯源表。
+
+## 🏗️ 系统架构与 LangGraph 图设计
+
+为了避免多个检索任务同时运行时互相污染上下文，系统采用**“父图（全局编排）+ 并行子图（局部检索）”**的两层状态机设计：
+
+```mermaid
+flowchart TD
+    START((开始)) --> C[clarify_with_user<br/>Command 动态路由]
+    C -->|需求模糊: goto=END| WAIT([暂停等待用户补充])
+    C -->|需求明确: goto=brief| B[write_research_brief<br/>生成精炼研究简报]
+    B --> SUP[supervisor_dispatch<br/>拆解 2-4 个垂直子课题]
+
+    subgraph Parallel Subgraphs [asyncio.gather 并发调度子图]
+        R1[Researcher 1: arXiv<br/>plan_queries -> vertical_search]
+        R2[Researcher 2: GitHub<br/>plan_queries -> vertical_search]
+        R3[Researcher 3: Docs/Web<br/>plan_queries -> vertical_search]
+    end
+
+    SUP --> R1 & R2 & R3
+    R1 & R2 & R3 -->|URL 去重 + 可信度排序| W[write_report<br/>生成结构化 ResearchReport]
+    W --> OUT([流式展示 & 导出 Markdown 报告])
